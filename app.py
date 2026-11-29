@@ -516,6 +516,82 @@ def range_status_many(stocks, ptype):
         res = list(ex.map(lambda x: range_status(x, ptype), stocks))
     return dict(zip(stocks, res))
 
+# ---- Support & resistance: swing points on closing prices (Core = monthly, Satellite = weekly) ----
+SR_CFG = {
+    "CORE":      {"freq": "M",     "label": "monthly", "k": 2, "tol": 0.03, "bars": 60,  "year": 12},
+    "SATELLITE": {"freq": "W-FRI", "label": "weekly",  "k": 3, "tol": 0.02, "bars": 104, "year": 52},
+}
+
+def _sr_compute(dates, closes, cfg):
+    """Levels = swing highs and swing lows of the closes (a close at least as high/low as the k closes either side),
+    merged when within tol of each other; strength = number of swings merged. 21 EMA and the 1-year highest/lowest
+    close are added as reference levels (tagged). Returns a list of {price, touches, last, tag}."""
+    c = [float(x) for x in closes]
+    n = len(c)
+    if n < max(cfg["year"], 12):
+        return []
+    k = cfg["k"]
+    e21 = float(pd.Series(c).ewm(span=21, adjust=False).mean().iloc[-1])
+    start = max(0, n - cfg["bars"])
+    pts = []
+    for i in range(max(k, start), n - k):
+        w = c[i - k:i + k + 1]
+        if c[i] >= max(w) or c[i] <= min(w):
+            pts.append((c[i], dates[i]))
+    pts.sort()
+    levels, cur = [], []
+    for pr, dt in pts:
+        if cur and abs(pr - sum(x[0] for x in cur) / len(cur)) / (sum(x[0] for x in cur) / len(cur)) > cfg["tol"]:
+            levels.append(cur); cur = []
+        cur.append((pr, dt))
+    if cur:
+        levels.append(cur)
+    out = [{"price": sum(x[0] for x in g) / len(g), "touches": len(g), "last": max(x[1] for x in g), "tag": ""} for g in levels]
+    yr = c[-cfg["year"]:]
+    for pr, tag in ((e21, "21 EMA"), (max(yr), "1Y high close"), (min(yr), "1Y low close")):
+        near = [l for l in out if abs(l["price"] - pr) / pr <= cfg["tol"]]
+        if near:
+            m = min(near, key=lambda l: abs(l["price"] - pr))
+            m["tag"] = (m["tag"] + " · " if m["tag"] else "") + tag
+        else:
+            out.append({"price": pr, "touches": 0, "last": None, "tag": tag})
+    return sorted(out, key=lambda l: l["price"])
+
+@st.cache_data(ttl=1800, show_spinner=False)
+def sr_levels(stock, ptype):
+    cfg = SR_CFG.get(ptype, SR_CFG["CORE"])
+    try:
+        h = yf.Ticker(to_yf_symbol(stock)).history(period="10y")['Close'].dropna()
+        idx = pd.to_datetime(h.index)
+        if getattr(idx, 'tz', None) is not None:
+            idx = idx.tz_localize(None)
+        h.index = idx
+        h = h.resample(cfg["freq"]).last().dropna()
+        if len(h) and h.index[-1].date() >= ist_now().date():     # candle still running: leave it out
+            h = h.iloc[:-1]
+        return _sr_compute([d.date() for d in h.index], h.tolist(), cfg)
+    except Exception:
+        return []
+
+@st.cache_data(ttl=1800, show_spinner=False)
+def sr_levels_many(stocks, ptype):
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=8) as ex:
+        res = list(ex.map(lambda x: sr_levels(x, ptype), stocks))
+    return dict(zip(stocks, res))
+
+def sr_split(levels, cmp_price, n=2):
+    """(supports nearest-first, resistances nearest-first) around the CMP."""
+    sup = sorted([l for l in levels if l["price"] < cmp_price], key=lambda l: -l["price"])[:n]
+    res = sorted([l for l in levels if l["price"] > cmp_price], key=lambda l: l["price"])[:n]
+    return sup, res
+
+def sr_cell(l, cmp_price, color):
+    t = f"{l['touches']}×" if l['touches'] else ""
+    parts = [x for x in (t, l['tag']) if x]
+    pct = (l['price'] - cmp_price) / cmp_price
+    return (f"{money(l['price'])} · {' · '.join(parts)} · {pct:+.1%}" if parts else f"{money(l['price'])} · {pct:+.1%}", color)
+
 def _valid(x):
     return x is not None and not pd.isna(x)
 
@@ -3072,6 +3148,30 @@ elif page == "Individual Stock":
                 else:
                     st.caption(f"↔ Range-bound ({_rc['label']}): **no** — {_rs.get('reason') or 'no range'}.")
 
+            if sel_type in SR_CFG and cmp_price > 0:
+                _sl = sr_levels(sel_stock, sel_type)
+                if _sl:
+                    _sup, _res = sr_split(_sl, cmp_price, 2)
+                    st.markdown(f"##### 📐 Support & resistance ({SR_CFG[sel_type]['label']} closes)")
+                    _srows = []
+                    for _tag_i, l in reversed(list(enumerate(_res, start=1))):
+                        _srows.append([(f"Resistance {_tag_i}", DOWN), (money(l['price']), None), (f"{(l['price'] - cmp_price) / cmp_price:+.1%}", None),
+                                       (str(l['touches']) if l['touches'] else "—", None), (l['tag'] or "—", None),
+                                       (fmt_date(l['last']) if l['last'] else "—", None)])
+                    _srows.append([("CMP", None), (money(cmp_price), None), ("", None), ("", None), ("", None), ("", None)])
+                    for _tag_i, l in enumerate(_sup, start=1):
+                        _srows.append([(f"Support {_tag_i}", UP), (money(l['price']), None), (f"{(l['price'] - cmp_price) / cmp_price:+.1%}", None),
+                                       (str(l['touches']) if l['touches'] else "—", None), (l['tag'] or "—", None),
+                                       (fmt_date(l['last']) if l['last'] else "—", None)])
+                    render_compact_table(['Level', 'Price', 'vs CMP', 'Touches', 'Also', 'Last tested'], _srows, left_cols=(0, 4), font_px=12)
+                    if not _res:
+                        st.caption("No resistance above — the stock is at its highest close in the history checked.")
+                    if not _sup:
+                        st.caption("No support below — the stock is at its lowest close in the history checked.")
+                    st.caption("Levels are swing highs/lows of closing prices (wicks ignored) that fall within "
+                               f"{SR_CFG[sel_type]['tol']:.0%} of each other; Touches = how many swings sit at the level. "
+                               "21 EMA and the 1-year highest/lowest close are shown as extra reference levels. A guide to where price has turned before, not a forecast.")
+
             st.markdown("#### Tranche Breakdown & Stop-Loss (open position)")
             MANUAL_BG = "#FFE08A"   # yellow = enter this cell by hand
             t_rows = []
@@ -4026,3 +4126,35 @@ elif page == "Alerts":
             render_compact_table(['#', 'Stock', 'Type', 'Last sale', 'Realized P/L', 'CMP', 'Signal'],
                                  _rows, left_cols=(1, 2), font_px=12)
         st.caption("Weekly 9 EMA crossed above the 21 EMA from below at the latest weekly close — a possible re-entry watch for stocks you have sold.")
+
+        # ---------- support & resistance for every open holding ----------
+        st.markdown("---")
+        st.markdown("#### 📐 Support & Resistance — nearest two levels either side of CMP")
+        for _pt in ("CORE", "SATELLITE"):
+            _o = _open[_open['Type'] == _pt]
+            if _o.empty:
+                continue
+            _allv = sr_levels_many(tuple(_o['Stock'].tolist()), _pt)
+            st.markdown(f"**{_tname[_pt]}** ({SR_CFG[_pt]['label']} closes)")
+            if not IS_MOBILE:
+                stock_link_pills(_pt, _o['Stock'].tolist(), f"al_sr_{_pt}")
+            _rows = []
+            for _i, (_, r) in enumerate(_o.iterrows(), start=1):
+                _cmp = float(r['CMP']) if pd.notna(r['CMP']) else 0.0
+                _lv = _allv.get(r['Stock'], [])
+                if _cmp <= 0 or not _lv:
+                    _cells = [("—", None)] * 4
+                else:
+                    _sup, _res = sr_split(_lv, _cmp, 2)
+                    _cells = [sr_cell(_res[1], _cmp, DOWN) if len(_res) > 1 else ("—", None),
+                              sr_cell(_res[0], _cmp, DOWN) if _res else ("—", None),
+                              sr_cell(_sup[0], _cmp, UP) if _sup else ("—", None),
+                              sr_cell(_sup[1], _cmp, UP) if len(_sup) > 1 else ("—", None)]
+                _rows.append([(_i, None), ((r['Stock'] if IS_MOBILE else ("LINK", f"al_sr_{_pt}", r['Stock'])), None),
+                              (money(_cmp), None)] + _cells)
+            render_compact_table(['#', 'Stock', 'CMP', 'Resistance 2', 'Resistance 1', 'Support 1', 'Support 2'],
+                                 _rows, left_cols=(1,), font_px=12)
+        st.caption("Each cell: level · swings at that level (n×) · reference tag · distance from CMP. "
+                   "Levels are swing highs/lows of closing prices (wicks ignored) within a few % of each other, on completed candles: "
+                   "monthly for Core, weekly for Satellite. The 21 EMA and 1-year highest/lowest close are added as reference levels. "
+                   "A guide to where price has turned before, not a forecast.")
