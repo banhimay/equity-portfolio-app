@@ -436,10 +436,47 @@ def ema_cross_up(stocks):
             pass
     return out
 
+@st.cache_data(ttl=1800, show_spinner=False)
+def daily_closes(stock):
+    """10 years of daily closes, shared by the range-bound and support/resistance checks. Raises when Yahoo gives nothing,
+    so a failed (rate-limited) fetch is never cached and is retried on the next refresh."""
+    import time
+    for attempt in range(3):
+        try:
+            h = yf.Ticker(to_yf_symbol(stock)).history(period="10y")['Close'].dropna()
+            if len(h):
+                idx = pd.to_datetime(h.index)
+                if getattr(idx, 'tz', None) is not None:
+                    idx = idx.tz_localize(None)
+                h.index = idx
+                return h
+        except Exception:
+            pass
+        time.sleep(1.5 * (attempt + 1))
+    raise RuntimeError(f"no price history for {stock}")
+
+def _closed_candles(stock, freq):
+    """Closes at the timeframe's candle ends, leaving out the candle that is still running."""
+    h = daily_closes(stock).resample(freq).last().dropna()
+    if len(h) and h.index[-1].date() >= ist_now().date():
+        h = h.iloc[:-1]
+    return h
+
+def _safe_many(fn, stocks, ptype):
+    """Run fn(stock, ptype) for each stock a few at a time; a stock that fails comes back as None."""
+    from concurrent.futures import ThreadPoolExecutor
+    def one(x):
+        try:
+            return fn(x, ptype)
+        except Exception:
+            return None
+    with ThreadPoolExecutor(max_workers=3) as ex:
+        return dict(zip(stocks, ex.map(one, stocks)))
+
 # ---- Range-bound detector: closing prices only (wicks ignored), completed candles only ----
 # Core uses monthly closes, Satellite uses weekly closes. Change these numbers to tune the flag.
 RANGE_CFG = {
-    "CORE":      {"freq": "M",     "unit": "mo", "label": "monthly", "min_n": 6, "max_width": 0.28, "lookback": 36, "touch": 0.15},
+    "CORE":      {"freq": "ME",    "unit": "mo", "label": "monthly", "min_n": 6, "max_width": 0.28, "lookback": 36, "touch": 0.15},
     "SATELLITE": {"freq": "W-FRI", "unit": "wk", "label": "weekly",  "min_n": 8, "max_width": 0.14, "lookback": 52, "touch": 0.15},
 }
 
@@ -492,33 +529,16 @@ def _range_analyse(closes, cfg, now=None):
 
 @st.cache_data(ttl=1800, show_spinner=False)
 def range_status(stock, ptype):
-    """Range-bound status of one stock on its own timeframe (monthly for CORE, weekly for SATELLITE)."""
+    """Range-bound status of one stock on its own timeframe (monthly for CORE, weekly for SATELLITE). Raises if no prices."""
     cfg = RANGE_CFG.get(ptype, RANGE_CFG["CORE"])
-    try:
-        h = yf.Ticker(to_yf_symbol(stock)).history(period="6y")['Close'].dropna()
-        idx = pd.to_datetime(h.index)
-        if getattr(idx, 'tz', None) is not None:
-            idx = idx.tz_localize(None)
-        h.index = idx
-        h = h.resample(cfg["freq"]).last().dropna()
-        today = ist_now().date()
-        # drop the candle that is still running: its label (period end) is today or later
-        if len(h) and h.index[-1].date() >= today:
-            h = h.iloc[:-1]
-        return _range_analyse(h.tolist(), cfg)
-    except Exception:
-        return {"flag": False, "reason": "price history not available"}
+    return _range_analyse(_closed_candles(stock, cfg["freq"]).tolist(), cfg)
 
-@st.cache_data(ttl=1800, show_spinner=False)
 def range_status_many(stocks, ptype):
-    from concurrent.futures import ThreadPoolExecutor
-    with ThreadPoolExecutor(max_workers=8) as ex:
-        res = list(ex.map(lambda x: range_status(x, ptype), stocks))
-    return dict(zip(stocks, res))
+    return _safe_many(range_status, stocks, ptype)
 
 # ---- Support & resistance: swing points on closing prices (Core = monthly, Satellite = weekly) ----
 SR_CFG = {
-    "CORE":      {"freq": "M",     "label": "monthly", "k": 2, "tol": 0.03, "bars": 60,  "year": 12},
+    "CORE":      {"freq": "ME",    "label": "monthly", "k": 2, "tol": 0.03, "bars": 60,  "year": 12},
     "SATELLITE": {"freq": "W-FRI", "label": "weekly",  "k": 3, "tol": 0.02, "bars": 104, "year": 52},
 }
 
@@ -560,25 +580,11 @@ def _sr_compute(dates, closes, cfg):
 @st.cache_data(ttl=1800, show_spinner=False)
 def sr_levels(stock, ptype):
     cfg = SR_CFG.get(ptype, SR_CFG["CORE"])
-    try:
-        h = yf.Ticker(to_yf_symbol(stock)).history(period="10y")['Close'].dropna()
-        idx = pd.to_datetime(h.index)
-        if getattr(idx, 'tz', None) is not None:
-            idx = idx.tz_localize(None)
-        h.index = idx
-        h = h.resample(cfg["freq"]).last().dropna()
-        if len(h) and h.index[-1].date() >= ist_now().date():     # candle still running: leave it out
-            h = h.iloc[:-1]
-        return _sr_compute([d.date() for d in h.index], h.tolist(), cfg)
-    except Exception:
-        return []
+    h = _closed_candles(stock, cfg["freq"])
+    return _sr_compute([d.date() for d in h.index], h.tolist(), cfg)
 
-@st.cache_data(ttl=1800, show_spinner=False)
 def sr_levels_many(stocks, ptype):
-    from concurrent.futures import ThreadPoolExecutor
-    with ThreadPoolExecutor(max_workers=8) as ex:
-        res = list(ex.map(lambda x: sr_levels(x, ptype), stocks))
-    return dict(zip(stocks, res))
+    return _safe_many(sr_levels, stocks, ptype)
 
 def sr_split(levels, cmp_price, n=2):
     """(supports nearest-first, resistances nearest-first) around the CMP."""
@@ -3123,7 +3129,10 @@ elif page == "Individual Stock":
                 sl_tile,
             ], small=True)
 
-            _rs = range_status(sel_stock, sel_type) if sel_type in RANGE_CFG else None
+            try:
+                _rs = range_status(sel_stock, sel_type) if sel_type in RANGE_CFG else None
+            except Exception:
+                _rs = {"flag": False, "reason": "price history not available right now (Yahoo) — refresh in a minute"}
             if _rs:
                 _rc = RANGE_CFG[sel_type]
                 if _rs.get('flag'):
@@ -3149,7 +3158,11 @@ elif page == "Individual Stock":
                     st.caption(f"↔ Range-bound ({_rc['label']}): **no** — {_rs.get('reason') or 'no range'}.")
 
             if sel_type in SR_CFG and cmp_price > 0:
-                _sl = sr_levels(sel_stock, sel_type)
+                try:
+                    _sl = sr_levels(sel_stock, sel_type)
+                except Exception:
+                    _sl = []
+                    st.caption("📐 Support & resistance: price history not available right now (Yahoo) — refresh in a minute.")
                 if _sl:
                     _sup, _res = sr_split(_sl, cmp_price, 2)
                     st.markdown(f"##### 📐 Support & resistance ({SR_CFG[sel_type]['label']} closes)")
@@ -4069,8 +4082,11 @@ elif page == "Alerts":
             _cfg = RANGE_CFG[_pt]
             _o = _open[_open['Type'] == _pt]
             _res = range_status_many(tuple(_o['Stock'].tolist()), _pt) if len(_o) else {}
-            _hits = sorted([(stk, v) for stk, v in _res.items() if v.get('flag')], key=lambda kv: -kv[1]['n'])
+            _hits = sorted([(stk, v) for stk, v in _res.items() if v and v.get('flag')], key=lambda kv: -kv[1]['n'])
+            _bad = [stk for stk, v in _res.items() if v is None]
             st.markdown(f"#### ↔ Range-bound — {_tname[_pt]} ({_cfg['label']} closes) ({len(_hits)})")
+            if _bad:
+                st.caption(f"⚠️ Price history not available for {', '.join(_bad)} (Yahoo is busy) — refresh in a minute.")
             if not _hits:
                 st.caption("None right now.")
                 continue
@@ -4136,12 +4152,15 @@ elif page == "Alerts":
                 continue
             _allv = sr_levels_many(tuple(_o['Stock'].tolist()), _pt)
             st.markdown(f"**{_tname[_pt]}** ({SR_CFG[_pt]['label']} closes)")
+            _badsr = [k for k, v in _allv.items() if v is None]
+            if _badsr:
+                st.caption(f"⚠️ Price history not available for {', '.join(_badsr)} (Yahoo is busy) — refresh in a minute.")
             if not IS_MOBILE:
                 stock_link_pills(_pt, _o['Stock'].tolist(), f"al_sr_{_pt}")
             _rows = []
             for _i, (_, r) in enumerate(_o.iterrows(), start=1):
                 _cmp = float(r['CMP']) if pd.notna(r['CMP']) else 0.0
-                _lv = _allv.get(r['Stock'], [])
+                _lv = _allv.get(r['Stock']) or []
                 if _cmp <= 0 or not _lv:
                     _cells = [("—", None)] * 4
                 else:
