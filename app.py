@@ -1679,6 +1679,47 @@ def render_fy_reports():
     st.caption("Memo: holdings at cost  " + "  |  ".join(f"FY {fy}: {money(R[fy]['cost_open'], 0)}" for fy in fys))
     st.caption("Memo: dividends received to date (credited to your bank, so not in the broker-cash line above)  " +
                "  |  ".join(f"FY {fy}: {money(R[fy]['div_cum'], 0)}" for fy in fys))
+    # ---- Growth on net capital employed ----
+    st.markdown("### 📈 Growth on net capital employed")
+    def _val(r):
+        return r['mv_core'] + r['mv_sat'] + r['cash']
+    def _prev(fy):
+        i = all_fys.index(fy)
+        return R[all_fys[i - 1]] if i > 0 else None
+    def _pct(v, base):
+        return "-" if not base else f"{v / base:.1%}"
+    def g_line(label, fn, pct=False, bold=False):
+        cells = [(label, "#111", HDR) if bold else (label, None)]
+        for fy in fys:
+            v = fn(fy, R[fy], _prev(fy))
+            if pct:
+                txt, num = v
+                cells.append((txt, "#111", HDR) if bold else (txt, pl_color(num) if num is not None else None))
+            else:
+                cells.append((money(v, 0), "#111", HDR) if bold else (money(v, 0), None))
+        return cells
+    def _gain(r):
+        return _val(r) - r['capital']
+    def _gain_prev(pr):
+        return _gain(pr) if pr else 0.0
+    def _base(r, pr):          # value at the start of the year + capital added during it
+        return (_val(pr) if pr else 0.0) + r['capital'] - (pr['capital'] if pr else 0.0)
+    g_rows = [
+        g_line("Net capital added during the year", lambda fy, r, pr: r['capital'] - (pr['capital'] if pr else 0.0)),
+        g_line("Net capital deployed to date", lambda fy, r, pr: r['capital']),
+        g_line("Total value at year end (shares + broker cash)", lambda fy, r, pr: _val(r)),
+        g_line("Gain to date", lambda fy, r, pr: _gain(r)),
+        g_line("Growth to date on net capital", lambda fy, r, pr: (_pct(_gain(r), r['capital']), _gain(r) / r['capital'] if r['capital'] else None), pct=True, bold=True),
+        g_line("Gain to date incl. dividends", lambda fy, r, pr: _gain(r) + r['div_cum']),
+        g_line("Growth to date incl. dividends", lambda fy, r, pr: (_pct(_gain(r) + r['div_cum'], r['capital']), (_gain(r) + r['div_cum']) / r['capital'] if r['capital'] else None), pct=True, bold=True),
+        g_line("Gain during the year", lambda fy, r, pr: _gain(r) - _gain_prev(pr)),
+        g_line("Growth during the year (on opening value + capital added)", lambda fy, r, pr: (_pct(_gain(r) - _gain_prev(pr), _base(r, pr)), (_gain(r) - _gain_prev(pr)) / _base(r, pr) if _base(r, pr) else None), pct=True, bold=True),
+        g_line("Growth during the year incl. dividends", lambda fy, r, pr: (_pct(_gain(r) - _gain_prev(pr) + r['div'], _base(r, pr)), (_gain(r) - _gain_prev(pr) + r['div']) / _base(r, pr) if _base(r, pr) else None), pct=True, bold=True),
+    ]
+    render_compact_table(["Particulars"] + cols, g_rows, left_cols=(0,), total_last=False, font_px=12, fit=True, shrink=True)
+    st.caption("Overall growth = the last column (to date). Gain = total value (shares at market + broker cash) − net capital deployed, after all broker charges. "
+               "Growth during the year = gain made in the year ÷ (value at the start of the year + capital added in it). "
+               "These are simple percentages on the money put in, not time-weighted; the XIRR on the Overview page allows for when each deposit was made.")
     last = R[all_fys[-1]]
     typed = audit_cash_total()
     if abs(typed - last['cash']) >= 1:
