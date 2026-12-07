@@ -4118,6 +4118,30 @@ elif page == "Alerts":
     else:
         _open = portfolio_df[portfolio_df['Units'] > 0]
         _tname = {"CORE": "Core", "SATELLITE": "Satellite"}
+
+        # ---------- 1 day change: every open holding, biggest gain first ----------
+        _dc = _open.copy()
+        _dc['_ok'] = _dc['Day_Change'].notna()
+        _dc = _dc.sort_values(['_ok', 'Day_Change'], ascending=[False, False], kind='stable')
+        _tot_dc = day_change_total(_dc)
+        with st.expander(f"📊 1 Day Change — all open holdings ({len(_dc)})  ·  total {money(_tot_dc)}", expanded=False):
+            _rows = []
+            for _i, (_, r) in enumerate(_dc.iterrows(), start=1):
+                _yv = float(r['Units']) * float(r['Yest_Close']) if pd.notna(r['Yest_Close']) else 0.0
+                _pc = (r['Day_Change'] / _yv) if (pd.notna(r['Day_Change']) and _yv) else None
+                _rows.append([(_i, None), (r['Stock'], None), (_tname.get(r['Type'], r['Type']), None),
+                              (f"{int(r['Units']):,}", None), (money(r['CMP']), None), (money(r['Yest_Close']), None),
+                              (money(r['Day_Change']), pl_color(r['Day_Change'])),
+                              ("-" if _pc is None else f"{_pc:+.2%}", pl_color(r['Day_Change']))])
+            _yv_all = float((_dc['Units'] * _dc['Yest_Close'].fillna(0)).sum())
+            _rows.append([("", None), ("Total", None), ("", None), ("", None), ("", None), ("", None),
+                          (money(_tot_dc), pl_color(_tot_dc)),
+                          (f"{_tot_dc / _yv_all:+.2%}" if (_yv_all and pd.notna(_tot_dc)) else "-", pl_color(_tot_dc))])
+            render_compact_table(['#', 'Stock', 'Type', 'Units', 'CMP', 'Yest_Close', '1_Day_Change', '1 Day %'],
+                                 _rows, left_cols=(1, 2), total_last=True, font_px=12)
+            st.caption("1_Day_Change = Units × (CMP − yesterday's close), biggest gain first, biggest fall last. "
+                       "1 Day % = the change ÷ yesterday's value of that holding.")
+
         # ---------- range-bound ----------
         for _pt in ("CORE", "SATELLITE"):
             _cfg = RANGE_CFG[_pt]
@@ -4125,33 +4149,33 @@ elif page == "Alerts":
             _res = range_status_many(tuple(_o['Stock'].tolist()), _pt) if len(_o) else {}
             _hits = sorted([(stk, v) for stk, v in _res.items() if v and v.get('flag')], key=lambda kv: -kv[1]['n'])
             _bad = [stk for stk, v in _res.items() if v is None]
-            st.markdown(f"#### ↔ Range-bound — {_tname[_pt]} ({_cfg['label']} closes) ({len(_hits)})")
-            if _bad:
-                st.caption(f"⚠️ Price history not available for {', '.join(_bad)} (Yahoo is busy) — refresh in a minute.")
-            if not _hits:
-                st.caption("None right now.")
-                continue
-            if not IS_MOBILE:
-                stock_link_pills(_pt, [k for k, _ in _hits], f"al_rng_{_pt}")
-            _rows = []
-            for _i, (stk, v) in enumerate(_hits, start=1):
-                _cmp = float(_o.loc[_o['Stock'] == stk, 'CMP'].iloc[0])
-                _pos = (_cmp - v['bottom']) / (v['top'] - v['bottom']) if v['top'] > v['bottom'] else 0
-                if _cmp > v['top']:
-                    _txt, _col = f"above top — breakout if the {_cfg['label'].replace('ly', '')} closes here", "#B26A00"
-                elif 0 < _cmp < v['bottom']:
-                    _txt, _col = f"below bottom — breakdown if the {_cfg['label'].replace('ly', '')} closes here", "#B26A00"
+            with st.expander(f"↔ Range-bound — {_tname[_pt]} ({_cfg['label']} closes) ({len(_hits)})", expanded=False):
+                if _bad:
+                    st.caption(f"⚠️ Price history not available for {', '.join(_bad)} (Yahoo is busy) — refresh in a minute.")
+                if not _hits:
+                    st.caption("None right now.")
                 else:
-                    _txt, _col = f"inside, {_pos:.0%} up the band", None
-                _rows.append([(_i, None), ((stk if IS_MOBILE else ("LINK", f"al_rng_{_pt}", stk)), None),
-                              (f"{v['n']} {_cfg['unit']}", None), (money(v['top']), None), (money(v['bottom']), None),
-                              (f"{v['width']:.1%}", None), (f"{v['tops']} / {v['bots']}", None),
-                              (money(_cmp), None), (_txt, _col)])
-            render_compact_table(['#', 'Stock', 'Closes inside', 'Top', 'Bottom', 'Width', 'Touches\ntop / bottom', 'CMP', 'CMP vs band'],
-                                 _rows, left_cols=(1, 8), font_px=12)
-        st.caption("Range-bound = closing prices (wicks ignored) stayed inside a band, tested on completed candles only: "
-                   "monthly for Core, weekly for Satellite. It ends when a candle closes above the top or below the bottom. "
-                   "Thresholds are in RANGE_CFG in the app code.")
+                    if not IS_MOBILE:
+                        stock_link_pills(_pt, [k for k, _ in _hits], f"al_rng_{_pt}")
+                    _rows = []
+                    for _i, (stk, v) in enumerate(_hits, start=1):
+                        _cmp = float(_o.loc[_o['Stock'] == stk, 'CMP'].iloc[0])
+                        _pos = (_cmp - v['bottom']) / (v['top'] - v['bottom']) if v['top'] > v['bottom'] else 0
+                        if _cmp > v['top']:
+                            _txt, _col = f"above top — breakout if the {_cfg['label'].replace('ly', '')} closes here", "#B26A00"
+                        elif 0 < _cmp < v['bottom']:
+                            _txt, _col = f"below bottom — breakdown if the {_cfg['label'].replace('ly', '')} closes here", "#B26A00"
+                        else:
+                            _txt, _col = f"inside, {_pos:.0%} up the band", None
+                        _rows.append([(_i, None), ((stk if IS_MOBILE else ("LINK", f"al_rng_{_pt}", stk)), None),
+                                      (f"{v['n']} {_cfg['unit']}", None), (money(v['top']), None), (money(v['bottom']), None),
+                                      (f"{v['width']:.1%}", None), (f"{v['tops']} / {v['bots']}", None),
+                                      (money(_cmp), None), (_txt, _col)])
+                    render_compact_table(['#', 'Stock', 'Closes inside', 'Top', 'Bottom', 'Width', 'Touches\ntop / bottom', 'CMP', 'CMP vs band'],
+                                         _rows, left_cols=(1, 8), font_px=12)
+                st.caption("Range-bound = closing prices (wicks ignored) stayed inside a band, tested on completed candles only: "
+                           "monthly for Core, weekly for Satellite. It ends when a candle closes above the top or below the bottom. "
+                           "Thresholds are in RANGE_CFG in the app code.")
 
         # ---------- 9/21 EMA on sold stocks ----------
         _sold = []
@@ -4164,57 +4188,55 @@ elif page == "Alerts":
                           'CMP': float(r['CMP']) if pd.notna(r['CMP']) else 0.0})
         _xm = ema_cross_up(tuple(d['Stock'] for d in _sold)) if _sold else {}
         _hit = [d for d in _sold if _xm.get(d['Stock'])]
-        st.markdown(f"#### ⬆ 9/21 EMA (weekly) — sold stocks where the 9 EMA has just crossed above the 21 EMA ({len(_hit)})")
-        if not _hit:
-            st.caption("None right now.")
-        else:
-            if not IS_MOBILE:
-                for _pt in ("CORE", "SATELLITE"):
-                    _g = [d for d in _hit if d['Type'] == _pt]
-                    if _g:
-                        stock_link_pills(_pt, [d['Stock'] for d in _g], f"al_ema_{_pt}",
-                                         closed=[d['Stock'] for d in _g if d['Units_Left'] == 0])
-            _rows = []
-            for _i, d in enumerate(sorted(_hit, key=lambda d: d['Stock']), start=1):
-                _rows.append([(_i, None), ((d['Stock'] if IS_MOBILE else ("LINK", f"al_ema_{d['Type']}", d['Stock'])), None),
-                              (_tname.get(d['Type'], d['Type']), None), (fmt_date(d['Last_Sale']), None),
-                              (money(d['PL']), pl_color(d['PL'])), (money(d['CMP']) if d['CMP'] > 0 else "—", None),
-                              ("⬆ 9>21", UP)])
-            render_compact_table(['#', 'Stock', 'Type', 'Last sale', 'Realized P/L', 'CMP', 'Signal'],
-                                 _rows, left_cols=(1, 2), font_px=12)
-        st.caption("Weekly 9 EMA crossed above the 21 EMA from below at the latest weekly close — a possible re-entry watch for stocks you have sold.")
+        with st.expander(f"⬆ 9/21 EMA (weekly) — sold stocks where the 9 EMA has just crossed above the 21 EMA ({len(_hit)})", expanded=False):
+            if not _hit:
+                st.caption("None right now.")
+            else:
+                if not IS_MOBILE:
+                    for _pt in ("CORE", "SATELLITE"):
+                        _g = [d for d in _hit if d['Type'] == _pt]
+                        if _g:
+                            stock_link_pills(_pt, [d['Stock'] for d in _g], f"al_ema_{_pt}",
+                                             closed=[d['Stock'] for d in _g if d['Units_Left'] == 0])
+                _rows = []
+                for _i, d in enumerate(sorted(_hit, key=lambda d: d['Stock']), start=1):
+                    _rows.append([(_i, None), ((d['Stock'] if IS_MOBILE else ("LINK", f"al_ema_{d['Type']}", d['Stock'])), None),
+                                  (_tname.get(d['Type'], d['Type']), None), (fmt_date(d['Last_Sale']), None),
+                                  (money(d['PL']), pl_color(d['PL'])), (money(d['CMP']) if d['CMP'] > 0 else "—", None),
+                                  ("⬆ 9>21", UP)])
+                render_compact_table(['#', 'Stock', 'Type', 'Last sale', 'Realized P/L', 'CMP', 'Signal'],
+                                     _rows, left_cols=(1, 2), font_px=12)
+            st.caption("Weekly 9 EMA crossed above the 21 EMA from below at the latest weekly close — a possible re-entry watch for stocks you have sold.")
 
         # ---------- support & resistance for every open holding ----------
-        st.markdown("---")
-        st.markdown("#### 📐 Support & Resistance — nearest two levels either side of CMP")
         for _pt in ("CORE", "SATELLITE"):
             _o = _open[_open['Type'] == _pt]
             if _o.empty:
                 continue
             _allv = sr_levels_many(tuple(_o['Stock'].tolist()), _pt)
-            st.markdown(f"**{_tname[_pt]}** ({SR_CFG[_pt]['label']} closes)")
-            _badsr = [k for k, v in _allv.items() if v is None]
-            if _badsr:
-                st.caption(f"⚠️ Price history not available for {', '.join(_badsr)} (Yahoo is busy) — refresh in a minute.")
-            if not IS_MOBILE:
-                stock_link_pills(_pt, _o['Stock'].tolist(), f"al_sr_{_pt}")
-            _rows = []
-            for _i, (_, r) in enumerate(_o.iterrows(), start=1):
-                _cmp = float(r['CMP']) if pd.notna(r['CMP']) else 0.0
-                _lv = _allv.get(r['Stock']) or []
-                if _cmp <= 0 or not _lv:
-                    _cells = [("—", None)] * 4
-                else:
-                    _sup, _res = sr_split(_lv, _cmp, 2)
-                    _cells = [sr_cell(_res[1], _cmp, DOWN) if len(_res) > 1 else ("—", None),
-                              sr_cell(_res[0], _cmp, DOWN) if _res else ("—", None),
-                              sr_cell(_sup[0], _cmp, UP) if _sup else ("—", None),
-                              sr_cell(_sup[1], _cmp, UP) if len(_sup) > 1 else ("—", None)]
-                _rows.append([(_i, None), ((r['Stock'] if IS_MOBILE else ("LINK", f"al_sr_{_pt}", r['Stock'])), None),
-                              (money(_cmp), None)] + _cells)
-            render_compact_table(['#', 'Stock', 'CMP', 'Resistance 2', 'Resistance 1', 'Support 1', 'Support 2'],
-                                 _rows, left_cols=(1,), font_px=12)
-        st.caption("Each cell: level · swings at that level (n×) · reference tag · distance from CMP. "
-                   "Levels are swing highs/lows of closing prices (wicks ignored) within a few % of each other, on completed candles: "
-                   "monthly for Core, weekly for Satellite. The 21 EMA and 1-year highest/lowest close are added as reference levels. "
-                   "A guide to where price has turned before, not a forecast.")
+            with st.expander(f"📐 Support & Resistance — {_tname[_pt]} ({SR_CFG[_pt]['label']} closes) ({len(_o)})", expanded=False):
+                _badsr = [k for k, v in _allv.items() if v is None]
+                if _badsr:
+                    st.caption(f"⚠️ Price history not available for {', '.join(_badsr)} (Yahoo is busy) — refresh in a minute.")
+                if not IS_MOBILE:
+                    stock_link_pills(_pt, _o['Stock'].tolist(), f"al_sr_{_pt}")
+                _rows = []
+                for _i, (_, r) in enumerate(_o.iterrows(), start=1):
+                    _cmp = float(r['CMP']) if pd.notna(r['CMP']) else 0.0
+                    _lv = _allv.get(r['Stock']) or []
+                    if _cmp <= 0 or not _lv:
+                        _cells = [("—", None)] * 4
+                    else:
+                        _sup, _res = sr_split(_lv, _cmp, 2)
+                        _cells = [sr_cell(_res[1], _cmp, DOWN) if len(_res) > 1 else ("—", None),
+                                  sr_cell(_res[0], _cmp, DOWN) if _res else ("—", None),
+                                  sr_cell(_sup[0], _cmp, UP) if _sup else ("—", None),
+                                  sr_cell(_sup[1], _cmp, UP) if len(_sup) > 1 else ("—", None)]
+                    _rows.append([(_i, None), ((r['Stock'] if IS_MOBILE else ("LINK", f"al_sr_{_pt}", r['Stock'])), None),
+                                  (money(_cmp), None)] + _cells)
+                render_compact_table(['#', 'Stock', 'CMP', 'Resistance 2', 'Resistance 1', 'Support 1', 'Support 2'],
+                                     _rows, left_cols=(1,), font_px=12)
+                st.caption("Each cell: level · swings at that level (n×) · reference tag · distance from CMP. "
+                           "Levels are swing highs/lows of closing prices (wicks ignored) within a few % of each other, on completed candles: "
+                           "monthly for Core, weekly for Satellite. The 21 EMA and 1-year highest/lowest close are added as reference levels. "
+                           "A guide to where price has turned before, not a forecast.")
