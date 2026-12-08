@@ -3226,50 +3226,50 @@ elif page == "Individual Stock":
                                f"{SR_CFG[sel_type]['tol']:.0%} of each other; Touches = how many swings sit at the level. "
                                "21 EMA and the 1-year highest/lowest close are shown as extra reference levels. A guide to where price has turned before, not a forecast.")
 
-            st.markdown("#### Tranche Breakdown & Stop-Loss (open position)")
-            MANUAL_BG = "#FFE08A"   # yellow = enter this cell by hand
-            t_rows = []
-            for _, r in tranche_df.iterrows():
-                gp, gc = r['Growth % vs Prev Tranche'], r['Growth % vs CMP']
-                pl = r['Tranche P/L (₹)']
-                sl_p, risk = r['Stop-Loss Price'], r['Risk Amount (₹)']
-                trail_pl = r['Qty'] * (trailing_sl - r['Buy Price']) if pd.notna(trailing_sl) else float('nan')
-                if r['Manual SL']:
-                    sl_cell = (("enter ↓" if pd.isna(sl_p) else fmt_num(sl_p)), None, MANUAL_BG)
-                elif r['Locked']:
-                    sl_cell = (fmt_num(sl_p), None, MANUAL_BG)
-                else:
-                    sl_cell = (fmt_num(sl_p), None)
-                t_rows.append([
-                    (int(r['Tranche']), None), (r['Buy Date'], None),
-                    (fmt_num(r['Buy Price']), None), (fmt_num(r['Qty'], 0), None),
-                    (fmt_num(r['Investment'], 0), None), (fmt_num(r['Cum. Qty'], 0), None),
-                    (fmt_num(r['Weighted Avg Cost']), None),
-                    ("—" if pd.isna(gp) else f"{gp:.1%}", None),
-                    ("—" if pd.isna(gc) else f"{gc:.1%}", GREEN if gc >= 0 else RED),
-                    (r['Stop-Loss Rule'], None),
-                    sl_cell,
-                    ("—" if pd.isna(risk) else fmt_num(risk, 0), None),
-                    (fmt_num(pl, 0), GREEN if pl >= 0 else RED),
-                    ("—" if pd.isna(trailing_sl) else fmt_num(trailing_sl), None),
-                    ("—" if pd.isna(trailing_sl) else fmt_num(trail_pl, 0),
-                     None if pd.isna(trailing_sl) else (GREEN if trail_pl >= 0 else RED)),
-                ])
-            render_compact_table(
-                ['#', 'Date', 'Buy ₹', 'Qty', 'Inv ₹', 'Cum Qty', 'Avg ₹',
-                 'Δ Prev', 'Δ CMP', 'SL Rule', 'SL ₹', 'Risk ₹', 'P/L ₹', 'Trailing SL ₹', 'P/L @ Trail SL ₹'],
-                t_rows, left_cols=(1, 9), font_px=11
-            )
-            render_stock_charges(sel_type, sel_stock)
-            if not pd.isna(trailing_sl):
-                trail_total = float((tranche_df['Qty'] * (trailing_sl - tranche_df['Buy Price'])).sum())
-                st.caption(f"Trailing SL ₹{trailing_sl:,.2f} = the last stop-loss entered. P/L @ Trail SL = "
-                           f"Qty × (Trailing SL − Buy ₹): what each tranche makes or loses if the stop is hit. "
-                           f"Total if hit: {'-' if trail_total < 0 else ''}₹{abs(trail_total):,.0f}.")
-            st.caption("SL rule: Tranche 1 = 10% below its buy price · Tranche 2 = same ₹ risk as "
-                       "Tranche 1 · Tranche 3 = breakeven (avg cost of all tranches) · "
-                       "Tranche 4+ = Shaktiman — stop-loss entered by hand (yellow cell) · "
-                       "Manual (locked) = a stop-loss you fixed for the whole position (below).")
+            with st.expander("Tranche Breakdown & Stop-Loss (open position)", expanded=True):
+                MANUAL_BG = "#FFE08A"   # yellow = enter this cell by hand
+                t_rows = []
+                for _, r in tranche_df.iterrows():
+                    gp, gc = r['Growth % vs Prev Tranche'], r['Growth % vs CMP']
+                    pl = r['Tranche P/L (₹)']
+                    sl_p, risk = r['Stop-Loss Price'], r['Risk Amount (₹)']
+                    trail_pl = r['Qty'] * (trailing_sl - r['Buy Price']) if pd.notna(trailing_sl) else float('nan')
+                    if r['Manual SL']:
+                        sl_cell = (("enter ↓" if pd.isna(sl_p) else fmt_num(sl_p)), None, MANUAL_BG)
+                    elif r['Locked']:
+                        sl_cell = (fmt_num(sl_p), None, MANUAL_BG)
+                    else:
+                        sl_cell = (fmt_num(sl_p), None)
+                    t_rows.append([
+                        (int(r['Tranche']), None), (r['Buy Date'], None),
+                        (fmt_num(r['Buy Price']), None), (fmt_num(r['Qty'], 0), None),
+                        (fmt_num(r['Investment'], 0), None), (fmt_num(r['Cum. Qty'], 0), None),
+                        (fmt_num(r['Weighted Avg Cost']), None),
+                        ("—" if pd.isna(gp) else f"{gp:.1%}", None),
+                        ("—" if pd.isna(gc) else f"{gc:.1%}", GREEN if gc >= 0 else RED),
+                        (r['Stop-Loss Rule'], None),
+                        sl_cell,
+                        ("—" if pd.isna(risk) else fmt_num(risk, 0), None),
+                        (fmt_num(pl, 0), GREEN if pl >= 0 else RED),
+                        ("—" if pd.isna(trailing_sl) else fmt_num(trailing_sl), None),
+                        ("—" if pd.isna(trailing_sl) else fmt_num(trail_pl, 0),
+                         None if pd.isna(trailing_sl) else (GREEN if trail_pl >= 0 else RED)),
+                    ])
+                render_compact_table(
+                    ['#', 'Date', 'Buy ₹', 'Qty', 'Inv ₹', 'Cum Qty', 'Avg ₹',
+                     'Δ Prev', 'Δ CMP', 'SL Rule', 'SL ₹', 'Risk ₹', 'P/L ₹', 'Trailing SL ₹', 'P/L @ Trail SL ₹'],
+                    t_rows, left_cols=(1, 9), font_px=11
+                )
+                if not pd.isna(trailing_sl):
+                    trail_total = float((tranche_df['Qty'] * (trailing_sl - tranche_df['Buy Price'])).sum())
+                    st.caption(f"Trailing SL ₹{trailing_sl:,.2f} = the last stop-loss entered. P/L @ Trail SL = "
+                               f"Qty × (Trailing SL − Buy ₹): what each tranche makes or loses if the stop is hit. "
+                               f"Total if hit: {'-' if trail_total < 0 else ''}₹{abs(trail_total):,.0f}.")
+                st.caption("SL rule: Tranche 1 = 10% below its buy price · Tranche 2 = same ₹ risk as "
+                           "Tranche 1 · Tranche 3 = breakeven (avg cost of all tranches) · "
+                           "Tranche 4+ = Shaktiman — stop-loss entered by hand (yellow cell) · "
+                           "Manual (locked) = a stop-loss you fixed for the whole position (below).")
+            render_stock_charges(sel_type, sel_stock)   # has its own expander, so it sits outside this one
 
         # ---- four foldable panels in one row: click one to open it below, click again to close ----
         _lock_now = stock_manual.get(LOCK_KEY, 0.0) if lots else 0.0
