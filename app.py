@@ -3206,7 +3206,7 @@ elif page == "Individual Stock":
                     st.caption("📐 Support & resistance: price history not available right now (Yahoo) — refresh in a minute.")
                 if _sl:
                     _sup, _res = sr_split(_sl, cmp_price, 2)
-                    with st.expander(f"📐 Support & resistance ({SR_CFG[sel_type]['label']} closes)", expanded=True):
+                    with st.expander(f"📐 Support & resistance ({SR_CFG[sel_type]['label']} closes)", expanded=False):
                         _srows = []
                         for _tag_i, l in reversed(list(enumerate(_res, start=1))):
                             _srows.append([(f"Resistance {_tag_i}", DOWN), (money(l['price']), None), (f"{(l['price'] - cmp_price) / cmp_price:+.1%}", None),
