@@ -4124,7 +4124,7 @@ elif page == "Alerts":
         _dc['_ok'] = _dc['Day_Change'].notna()
         _dc = _dc.sort_values(['_ok', 'Day_Change'], ascending=[False, False], kind='stable')
         _tot_dc = day_change_total(_dc)
-        with st.expander(f"📊 1 Day Change — all open holdings ({len(_dc)})  ·  total {money(_tot_dc)}", expanded=False):
+        with st.expander(f"📊 1 Day Change — all open holdings ({len(_dc)})  ·  total {money(_tot_dc)}", expanded=True):
             _rows = []
             for _i, (_, r) in enumerate(_dc.iterrows(), start=1):
                 _yv = float(r['Units']) * float(r['Yest_Close']) if pd.notna(r['Yest_Close']) else 0.0
@@ -4137,10 +4137,28 @@ elif page == "Alerts":
             _rows.append([("", None), ("Total", None), ("", None), ("", None), ("", None), ("", None),
                           (money(_tot_dc), pl_color(_tot_dc)),
                           (f"{_tot_dc / _yv_all:+.2%}" if (_yv_all and pd.notna(_tot_dc)) else "-", pl_color(_tot_dc))])
+            # advances (stocks up today) and declines (stocks down today), with their rupee totals
+            _adv = _dc[_dc['Day_Change'] > 0]
+            _dec = _dc[_dc['Day_Change'] < 0]
+            _flat = len(_dc) - len(_adv) - len(_dec)
+            def _yval(d):
+                return float((d['Units'] * d['Yest_Close'].fillna(0)).sum())
+            GBG, RBG = "#b5e3b0", "#f6c6c6"
+            def _ad_row(label, d, bg):
+                _v = float(d['Day_Change'].sum()) if len(d) else 0.0
+                _y = _yval(d)
+                return [("", "#111", bg), (label, "#111", bg), (f"{len(d)} of {len(_dc)} stocks", "#111", bg),
+                        ("", "#111", bg), ("", "#111", bg), ("", "#111", bg),
+                        (money(_v), "#111", bg), (f"{_v / _y:+.2%}" if _y else "-", "#111", bg)]
+            _rows.append(_ad_row("Advances (up today)", _adv, GBG))
+            _rows.append(_ad_row("Regress (down today)", _dec, RBG))
             render_compact_table(['#', 'Stock', 'Type', 'Units', 'CMP', 'Yest_Close', '1_Day_Change', '1 Day %'],
-                                 _rows, left_cols=(1, 2), total_last=True, font_px=12)
+                                 _rows, left_cols=(1, 2), tot_rows=3, font_px=12)
+            if _flat:
+                st.caption(f"{_flat} holding(s) unchanged or without a price for today are in neither count.")
             st.caption("1_Day_Change = Units × (CMP − yesterday's close), biggest gain first, biggest fall last. "
-                       "1 Day % = the change ÷ yesterday's value of that holding.")
+                       "1 Day % = the change ÷ yesterday's value of that holding. "
+                       "Advances / Regress = how many holdings are up / down today, with the rupee gain / fall they add up to.")
 
         # ---------- range-bound ----------
         for _pt in ("CORE", "SATELLITE"):
