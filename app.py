@@ -3927,7 +3927,7 @@ elif page == "Cash Flow":
     total_value = equity_val + cash_total   # worth now: shares at market value + cash
     gross = equity_val + cash_total - net_dep
     div_total = _sum(ent, 'DIVIDEND')
-    net_profit = gross + div_total - chg
+    net_profit = gross + div_total   # the cash balance is already after charges, so Gross Profit is too: do not deduct them again
     ret = (net_profit / net_dep) if net_dep else float('nan')
 
     st.markdown("#### Both accounts together")
@@ -3955,7 +3955,7 @@ elif page == "Cash Flow":
     ])
     st.caption(("Exposed and Equity Value are the figures you typed in (see ✏️ below)." if ovr else
                 "Exposed and Equity Value come from the holdings in this app (both accounts together).") +
-               " Gross Profit = Equity Value + Cash Balance − Net Deployed. Net Profit = Gross Profit + Dividends received − Statutory & Broker Charges − DP Charges.")
+               " Gross Profit = Equity Value + Cash Balance − Net Deployed; the Cash Balance is already after Statutory & Broker and DP charges, so Gross Profit is too. Net Profit = Gross Profit + Dividends received.")
     st.caption("💵 **How Cash Balance is derived:** the money lying unused in each broker account = Deposits − Transferred back to bank "
                "− cost of shares bought + sale proceeds − Statutory & Broker Charges − DP Charges. "
                "It is calculated automatically from the Cash Flow entries and the Trade Book (each account separately); "
