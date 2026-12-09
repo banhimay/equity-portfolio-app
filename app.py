@@ -2983,7 +2983,7 @@ def render_portfolio_xirr(open_df):
     col = None if rate is None else (UP if rate >= 0 else DOWN)
     xirr_tile = ("Portfolio XIRR (annualised)", "n/a" if rate is None else (">1,000%" if rate > 10 else f"{rate:.1%}"),
                  f"since {fmt_date(min(d for d, _ in flows))} · {days:,} days", col, col)
-    gain_tile = ("Net gain on money put in", money(gain, 0), f"{gain / total_dep:.1%} of deposits" if total_dep else None, pl_color(gain), None)
+    gain_tile = ("Net gain on money put in", money(gain, 0), f"{gain / (total_dep - total_back):.1%} of net deployed" if (total_dep - total_back) > 0 else None, pl_color(gain), None)
     value_tile = ("Value today (shares + cash)", money(today_val, 0), f"shares {money(held, 0)} · cash {money(cash, 0)}", None, None)
     cn_tile = None
     try:   # contract notes up to: date of the last trade held for each demat
