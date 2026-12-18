@@ -164,6 +164,9 @@ def db_init():
         cur.execute("""CREATE TABLE IF NOT EXISTS cmp_override (
             id serial PRIMARY KEY, stock text NOT NULL, manual_cmp numeric(14,4) NOT NULL, note text)""")
         cur.execute("CREATE TABLE IF NOT EXISTS app_meta (key text PRIMARY KEY, value text)")
+        cur.execute("""CREATE TABLE IF NOT EXISTS tranche_plan (
+            type text NOT NULL, stock text NOT NULL, target_pct numeric(5,2) NOT NULL, n_tranches int NOT NULL,
+            updated_at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY (type, stock))""")
         cur.execute("""CREATE TABLE IF NOT EXISTS weekly_unrealized (
             friday date NOT NULL, type text NOT NULL, stock text NOT NULL, units numeric(14,4) NOT NULL,
             cost numeric(14,2) NOT NULL, close_price numeric(14,4) NOT NULL, unrealized numeric(14,2) NOT NULL,
@@ -1944,6 +1947,21 @@ def render_overview_open(title, df, heading=True, sum_value_alloc=False, link_ty
         return
     rows = []
     cards = []
+    # Dashboard Overview only: which holdings can take their next tranche right now (price and budget rules, see the stock page planner)
+    _show_next = bool(link_type and not ptype)
+    _nxt = {}
+    if _show_next:
+        _plans, _icb = load_tranche_plans(), ic_base_global()
+        for _, _r in df.iterrows():
+            try:
+                _lots = get_remaining_lots(processed_trades, link_type, _r['Stock'])
+                _k = sum(1 for l in _lots if l['price'] > 0)
+                _pc, _nn = _plans.get((link_type, _r['Stock']), (PLAN_DEFAULT_PCT, default_plan_n(_k)))
+                _pl = tranche_plan_calc(_lots, float(_r['CMP']), _icb, _pc, _nn) if _lots else None
+                if _pl and _pl['eligible']:
+                    _nxt[_r['Stock']] = _pl
+            except Exception:
+                pass
     if link_type and not IS_MOBILE:
         stock_link_pills(link_type, df['Stock'].tolist(), f"ov_open_{link_type}")
     for i, (_, r) in enumerate(df.iterrows(), start=1):
@@ -1957,7 +1975,8 @@ def render_overview_open(title, df, heading=True, sum_value_alloc=False, link_ty
                    ("Yest", money(r['Yest_Close']), None), ("1 Day", money(r['Day_Change']), pl_color(r['Day_Change'])),
                    ("Invested", money(r['Total_Cost']), None), ("Value", money(r['Total_Value']), None),
                    ("Unrealized", money(r['Unrealized_PL']), None), ("Realized", money(r['Realized_PL']), None),
-                   ("Net gain", money(r['Total_Net_Gain']), None), ("IC(%)", f"{r['IC(%)']:.1%}", None)]))
+                   ("Net gain", money(r['Total_Net_Gain']), None), ("IC(%)", f"{r['IC(%)']:.1%}", None)]
+                  + ([("Next tranche", f"➕ T{_nxt[r['Stock']]['next_no']} · {_nxt[r['Stock']]['qty']} sh", UP)] if r['Stock'] in _nxt else [])))
         # Return_% = Unrealized_PL / Total_Cost; it shades Unrealized_PL..Total_Net_Gain:
         # negative = light red, 0-25% = light blue, above 25% = green
         ret = (r['Unrealized_PL'] / r['Total_Cost']) if r['Total_Cost'] else 0.0
@@ -1971,7 +1990,7 @@ def render_overview_open(title, df, heading=True, sum_value_alloc=False, link_ty
             (money(r['Realized_PL']), "#111", shade), (money(r['Total_Net_Gain']), "#111", shade),
             (f"{r['IC(%)']:.1%}", None), (f"{ret:.1%}", None),
             ("—" if (tc := tranche_count(ptype or link_type or r.get('Type'), r['Stock'], r['CMP'])) is None else tc, None),
-        ])
+        ] + ([(f"➕ T{_nxt[r['Stock']]['next_no']} · {_nxt[r['Stock']]['qty']} sh", UP) if r['Stock'] in _nxt else ("", None)] if _show_next else []))
     tot = day_change_total(df)
     val_sum, alloc_sum, cost_sum = df['Total_Value'].sum(), df['IC(%)'].sum(), df['Total_Cost'].sum()
     unreal_sum = df['Unrealized_PL'].sum()
@@ -1990,15 +2009,18 @@ def render_overview_open(title, df, heading=True, sum_value_alloc=False, link_ty
             render_cards(cards + [total_card])
         return
     tail = [(money(val_sum), None), (money(unreal_sum), pl_color(unreal_sum)), ("", None), ("", None),
-            (f"{alloc_sum:.1%}", None), (f"{(unreal_sum / cost_sum):.1%}" if cost_sum else "-", None), ("", None)]
+            (f"{alloc_sum:.1%}", None), (f"{(unreal_sum / cost_sum):.1%}" if cost_sum else "-", None), ("", None)] + ([("", None)] if _show_next else [])
     rows.append([("", None), ("Total", None), ("", None), ("", None), (money(cost_sum), None), ("", None), ("", None),
                  (money(tot), pl_color(tot))] + tail)
     render_compact_table(
         ['#', 'Stock', 'Units', 'Avg_Cost', 'Total_Cost', 'CMP', 'Yest_Close', '1_Day_Change',
-         'Total_Value', 'Unrealized_PL', 'Realized_PL', 'Total_Net_Gain', 'IC(%)', 'Return_%', 'Tranche'],
+         'Total_Value', 'Unrealized_PL', 'Realized_PL', 'Total_Net_Gain', 'IC(%)', 'Return_%', 'Tranche'] + (['Next\ntranche'] if _show_next else []),
         rows, left_cols=(1,), total_last=True, font_px=12 if (link_type or fit) else 13, fit=bool(link_type) or fit,
         shrink=bool(link_type)
     )
+    if _nxt:
+        st.caption("**➕ T_n · q sh** = this holding can take its next tranche now: today's price is at least 6% above the last tranche and the "
+                   "stock's budget (6–8% of IC, set on its stock page; first time 7% and 3 tranches) has room. q is the quantity to buy.")
 
 def render_day_change_summary(core_df, sat_df):
     core_t, sat_t = day_change_total(core_df), day_change_total(sat_df)
@@ -2608,94 +2630,241 @@ def render_tranche_sl_risk():
                "and a ₹0 bonus lot shows no stop. Sold = fully squared off, shown with the stops the ladder would have set.")
 
 PLANNER_MIN_STEP = 0.06     # next tranche must be at least 6% above the last tranche's buy price
+PLAN_WEIGHTS = [w for _, w in IDEAL_PYRAMID]     # pyramid proportions 2.00 : 1.75 : 1.50 : 1.00 : 0.75
+PLAN_DEFAULT_PCT = 7.0      # target allocation for one stock, % of IC (you choose 6 to 8% on the stock page)
 
-def render_next_tranche_planner(sel_type, sel_stock, lots, cmp_price, ic_base):
-    """Next tranche for an open position: ideal size from the pyramid on today's IC base, quantity at the current price,
-    the checks, the stop-loss after the buy, and the FIFO sell order (oldest lots always go first)."""
-    import contextlib
-    _stack = contextlib.ExitStack()
+def default_plan_n(k):
+    """Tranches planned when none is saved: 3, or one more than already held (up to 5)."""
+    return max(3, min(5, k + 1))
+
+def load_tranche_plans():
+    """{(type, stock): (target %, tranches planned)} saved from the stock page."""
+    if not DATABASE_URL:
+        return {}
     try:
-        open_lots = [l for l in lots if l['remaining'] > 1e-9 and l['price'] > 0]   # only the tranches still held (FIFO remainder); sold ones are ignored
-        if not open_lots or not ic_base or ic_base <= 0 or not cmp_price or cmp_price <= 0:
-            return
-        k = len(open_lots)                           # open tranches
-        held_cost = sum(l['remaining'] * l['price'] for l in open_lots)
-        last = open_lots[-1]
-        last_amt, last_px = last['remaining'] * last['price'], last['price']
-        _stack.enter_context(st.expander("🧮 Next tranche planner (FIFO)", expanded=False))
-        n = k + 1
-        cap_pct = sum(p_ for _, p_ in IDEAL_PYRAMID[:min(n, len(IDEAL_PYRAMID))])
-        cap_amt = cap_pct / 100.0 * ic_base
-        checks, qty, ideal_amt, ideal_pct = [], 0, 0.0, None
-        over_cap_now = held_cost > sum(p_ for _, p_ in IDEAL_PYRAMID[:min(k, len(IDEAL_PYRAMID))]) / 100.0 * ic_base + 1
-        if n > len(IDEAL_PYRAMID):
-            checks.append(("Tranches used", f"✗ {k} of {len(IDEAL_PYRAMID)} — the pyramid is complete", False))
-        else:
-            ideal_pct = IDEAL_PYRAMID[n - 1][1]
-            ideal_amt = ideal_pct / 100.0 * ic_base
-            room = cap_amt - held_cost
-            allowed = min(ideal_amt, last_amt, max(room, 0.0))
-            jump = cmp_price / last_px - 1 if last_px > 0 else 0.0
-            trigger_px = last_px * (1 + PLANNER_MIN_STEP)
-            price_ok = last_px <= 0 or cmp_price >= trigger_px - 1e-9
-            qty = int(allowed // cmp_price) if price_ok else 0
-            checks.append((f"Price not below the last tranche's buy price (T{k} {money(last_px)})",
-                           "✓ OK" if cmp_price >= last_px else f"✗ current {money(cmp_price)} is below — no averaging down", cmp_price >= last_px))
-            checks.append((f"Price at least {PLANNER_MIN_STEP:.0%} above the last tranche (needs {money(trigger_px)} or more)",
-                           f"{'✓' if price_ok else '✗'} {jump:+.1%} vs T{k}" + ("" if price_ok else f" — wait for {money(trigger_px)}"), price_ok))
-            checks.append((f"Not bigger than the last tranche (T{k} {money(last_amt, 0)})", "✓ OK" if ideal_amt <= last_amt + 1 else f"✗ ideal {money(ideal_amt, 0)} is bigger — capped at {money(last_amt, 0)}", ideal_amt <= last_amt + 1))
-            after = held_cost + qty * cmp_price
-            checks.append((f"Position after buy vs ideal cap for {n} tranches ({cap_pct:.2f}% = {money(cap_amt, 0)})",
-                           f"{'✓' if room > 0 else '✗'} {money(after, 0)} = {after / ic_base:.2%} of IC" + ("" if room > 0 else " — already at/over the cap"), room > 0))
-            checks.append(("Tranches used (bonus lots not counted)", f"✓ {k} of {len(IDEAL_PYRAMID)} used — next is T{n}", True))
-        qty_txt = f"{qty} shares ({money(qty * cmp_price, 0)})" if qty > 0 else "0 — do not add"
-        if qty == 0 and ideal_pct is not None and not price_ok:
-            qty_txt = f"0 — wait for {money(trigger_px)}"
-        kpi_grid([("IC base (invested + cash)", money(ic_base, 0), None, None),
-                  ("Next tranche", f"T{n} · ideal {ideal_pct:.2f}%" if ideal_pct else f"T{n} · beyond T{len(IDEAL_PYRAMID)}", None, None),
-                  ("Ideal amount", money(ideal_amt, 0) if ideal_pct else "-", None, None),
-                  ("Current price", money(cmp_price), None, None),
-                  ("Qty to buy", qty_txt, None, None)], small=True)
-        render_compact_table(['Check', 'Result'],
-                             [[(a, None), (b, UP if ok else DOWN)] for a, b, ok in checks], left_cols=(0, 1), auto_width=True, font_px=12)
-        if qty > 0:
-            q_all = sum(l['remaining'] for l in open_lots) + qty
-            c_all = held_cost + qty * cmp_price
-            avg = c_all / q_all
-            if n == 2:
-                t1 = open_lots[0]
-                sl = avg - (0.10 * t1['price'] * t1['remaining']) / q_all
-            else:
-                sl = avg    # T3 onward: breakeven (T4+ may carry your manual stop; this is the floor)
-            st.markdown(f"**Stop-loss after this buy** ({'T2 rule: same ₹ risk as T1' if n == 2 else 'breakeven = average cost'}): "
-                        f"qty {q_all:,.0f} · average cost {money(avg)} · stop {money(sl)} "
-                        f"({(avg - sl) / avg:.2%} below average cost, {(cmp_price - sl) / cmp_price:.1%} below this tranche's price)")
-        if over_cap_now:
-            cap_k = sum(p_ for _, p_ in IDEAL_PYRAMID[:min(k, len(IDEAL_PYRAMID))]) / 100.0 * ic_base
-            excess = held_cost - cap_k
-            need, sold_txt, run = excess, [], 0.0
-            for l in lots:
-                if need <= 0:
-                    break
-                sh = min(l['remaining'], int(-(-need // l['price'])) if l['price'] > 0 else l['remaining'])
-                if sh <= 0:
-                    continue
-                sold_txt.append(f"{sh:,.0f} of the {pd.Timestamp(l['date']).strftime('%d-%b-%y')} lot @ {money(l['price'])}")
-                need -= sh * l['price']
-                run += sh * l['price']
-            st.markdown(f"**Over the ideal cap** by {money(excess, 0)} ({held_cost / ic_base:.2%} of IC vs {cap_k / ic_base:.2%}). "
-                        f"To trim under FIFO, the oldest shares go first: " + "; ".join(sold_txt) + f" (about {money(run, 0)} at cost).")
-        order = " → ".join(f"{l['remaining']:,.0f} sh @ {money(l['price'])} ({pd.Timestamp(l['date']).strftime('%d-%b-%y')})" for l in lots)
-        st.caption("FIFO sell order, oldest first: " + order + (f" → new T{n} lot" if qty > 0 else "") + ". "
-                   "Quantity = ideal % × IC ÷ price, rounded down, and never above the last tranche or the cap for the number of tranches. "
-                   "Ideal % are T1 2%, T2 1.75%, T3 1.5%, T4 1%, T5 0.75%. Only the tranches you still hold count (sold ones are ignored); position size is the cost of those shares.")
+        db_init()
+        with db_connect() as conn, conn.cursor() as cur:
+            cur.execute("SELECT type, stock, target_pct::float, n_tranches FROM tranche_plan")
+            return {(t, st_): (float(p_), int(n_)) for t, st_, p_, n_ in cur.fetchall()}
+    except Exception:
+        return {}
+
+def save_tranche_plan(ptype, stock, pct, n):
+    if not DATABASE_URL:
+        return
+    db_init()
+    with db_connect() as conn, conn.cursor() as cur:
+        cur.execute("INSERT INTO tranche_plan (type, stock, target_pct, n_tranches) VALUES (%s,%s,%s,%s) "
+                    "ON CONFLICT (type, stock) DO UPDATE SET target_pct=EXCLUDED.target_pct, n_tranches=EXCLUDED.n_tranches, updated_at=now()",
+                    (ptype, stock, float(pct), int(n)))
+
+def ic_base_global():
+    """IC base exactly as on the Audit page: Core + Satellite invested + cash."""
+    try:
+        return sum(r['Inv'] for r in audit_rows("CORE")) + sum(r['Inv'] for r in audit_rows("SATELLITE")) + audit_cash_base()
+    except Exception:
+        return 0.0
+
+def tranche_plan_calc(lots, cmp_price, ic_base, target_pct, n_planned):
+    """Next tranche sized from what you actually hold. Budget = target % x IC. What is left after the tranches you hold
+    is shared among the tranches still to come in pyramid proportion (1.75 : 1.50 : 1.00 : 0.75), each no bigger than the
+    one before, whole shares, and a tranche is eligible only when the price is at least 6% above the last tranche."""
+    open_lots = [l for l in lots if l['remaining'] > 1e-9 and l['price'] > 0]      # tranches still held (bonus lots are not tranches)
+    if not open_lots or not ic_base or ic_base <= 0 or not cmp_price or cmp_price <= 0:
+        return None
+    n_planned = max(3, min(5, int(n_planned)))
+    k = len(open_lots)
+    held_cost = sum(l['remaining'] * l['price'] for l in open_lots)
+    held_qty = sum(l['remaining'] for l in lots if l['remaining'] > 1e-9)
+    budget = target_pct / 100.0 * ic_base
+    last_px, last_amt = open_lots[-1]['price'], open_lots[-1]['remaining'] * open_lots[-1]['price']
+    trigger = last_px * (1 + PLANNER_MIN_STEP)
+    price_ok = cmp_price >= trigger - 1e-9
+    out = {'k': k, 'n_planned': n_planned, 'budget': budget, 'held_cost': held_cost, 'held_qty': held_qty, 'room': budget - held_cost,
+           'next_no': k + 1, 'qty': 0, 'amount': 0.0, 'eligible': False, 'rows': [], 'checks': [], 'verdict': '', 'short': '',
+           'level': 'info', 'last_px': last_px, 'last_amt': last_amt, 'trigger': trigger, 'price_ok': price_ok,
+           'open_lots': open_lots, 'allowed': 0.0, 'complete': False}
+    pos, rows = 0.0, []
+    for i, l in enumerate(open_lots, 1):
+        amt = l['remaining'] * l['price']
+        pos += amt
+        rows.append({'no': i, 'status': '✔ held', 'date': l['date'], 'trigger': None, 'planned': amt, 'qty': l['remaining'],
+                     'amount': amt, 'pos': pos, 'pct': pos / ic_base, 'held': True})
+    out['rows'] = rows
+    if k >= n_planned:
+        out.update(complete=True, level='info', verdict=f"All {n_planned} planned tranches are already used — raise the number of tranches to plan another.",
+                   short=f"all {n_planned} tranches used")
+        return out
+    prev_px, prev_amt, pos, first = last_px, last_amt, held_cost, True
+    for j in range(k + 1, n_planned + 1):
+        trig = prev_px * (1 + PLANNER_MIN_STEP)
+        px = max(cmp_price, trig) if first else trig
+        room = budget - pos
+        share = PLAN_WEIGHTS[j - 1] / sum(PLAN_WEIGHTS[j - 1:n_planned])
+        allowed = max(min(room * share, prev_amt, room), 0.0)
+        q = int(allowed // px) if px > 0 else 0
+        amt = q * px
+        pos += amt
+        rows.append({'no': j, 'status': ('➜ next' if first else 'later'), 'date': None, 'trigger': trig, 'planned': allowed, 'qty': q,
+                     'amount': amt, 'pos': pos, 'pct': pos / ic_base, 'held': False, 'px': px})
+        if first:
+            out.update(allowed=allowed, qty=q if price_ok else 0, amount=amt if price_ok else 0.0)
+            first_q, first_room, first_cap = q, room, (prev_amt < room * share)
+        prev_px, first = px, False
+        if q == 0:
+            break
+        prev_amt = amt
+    n = k + 1
+    jump = cmp_price / last_px - 1 if last_px > 0 else 0.0
+    after = held_cost + out['qty'] * cmp_price
+    out['checks'] = [
+        (f"Price not below the last tranche's buy price (T{k} {money(last_px)})",
+         "✓ OK" if cmp_price >= last_px else f"✗ current {money(cmp_price)} is below — no averaging down", cmp_price >= last_px),
+        (f"Price at least {PLANNER_MIN_STEP:.0%} above the last tranche (needs {money(trigger)} or more)",
+         f"{'✓' if price_ok else '✗'} {jump:+.1%} vs T{k}" + ("" if price_ok else f" — wait for {money(trigger)}"), price_ok),
+        (f"Pyramid: not bigger than the last tranche (T{k} {money(last_amt, 0)})",
+         f"✓ {money(out['qty'] * cmp_price, 0)}" if out['qty'] * cmp_price <= last_amt + 1 else "✗ bigger", out['qty'] * cmp_price <= last_amt + 1),
+        (f"Position after buy within the {target_pct:g}% budget ({money(budget, 0)})",
+         f"{'✓' if after <= budget + 1 else '✗'} {money(after, 0)} = {after / ic_base:.2%} of IC", after <= budget + 1),
+        ("Tranches used (bonus lots not counted)", f"✓ {k} of {n_planned} used — next is T{n}", True),
+    ]
+    if first_room <= 0:
+        out.update(level='bad', verdict=f"⛔ T{n} — no room: the position already uses the whole {target_pct:g}% budget ({held_cost / ic_base:.2%} of IC).",
+                   short=f"T{n} no room")
+    elif not price_ok:
+        out.update(level='wait', verdict=f"⏳ T{n} not yet — wait for {money(trigger)} or more (today {jump:+.1%} vs T{k}; needs +{PLANNER_MIN_STEP:.0%}).",
+                   short=f"T{n} wait for {money(trigger)}")
+    elif first_q <= 0:
+        out.update(level='bad', verdict=f"⛔ T{n} — nothing to buy: one share ({money(cmp_price)}) is more than the {money(out['allowed'], 0)} this tranche may take.",
+                   short=f"T{n} 0 shares")
+    else:
+        out.update(eligible=True, level='ok',
+                   verdict=f"✅ T{n} is eligible — buy {first_q} shares ({money(first_q * cmp_price, 0)} at {money(cmp_price)}).",
+                   short=f"T{n} eligible · buy {first_q} sh")
+    return out
+
+def _save_tranche_plan_cb(ptype, stock, k):
+    try:
+        pct = st.session_state.get(f"tp_pct_{ptype}_{stock}") or PLAN_DEFAULT_PCT
+        n = st.session_state.get(f"tp_n_{ptype}_{stock}") or default_plan_n(k)
+        save_tranche_plan(ptype, stock, pct, n)
     except Exception:
         pass
-    finally:
-        try:
-            _stack.close()
-        except Exception:
-            pass
+
+def render_next_tranche_planner(sel_type, sel_stock, lots, cmp_price, ic_base):
+    """Next tranche sized from the tranches you actually hold, inside a budget of 6-8% of IC for the stock (you choose the
+    % and 3 to 5 tranches). Shows whether the next tranche is eligible, the quantity, every check and the plan to the last tranche."""
+    try:
+        open_lots = [l for l in lots if l['remaining'] > 1e-9 and l['price'] > 0]
+        if not open_lots or not ic_base or ic_base <= 0 or not cmp_price or cmp_price <= 0:
+            return
+        k = len(open_lots)
+        kp, kn = f"tp_pct_{sel_type}_{sel_stock}", f"tp_n_{sel_type}_{sel_stock}"
+        saved = load_tranche_plans().get((sel_type, sel_stock))
+        pct = st.session_state.get(kp) or (saved[0] if saved else PLAN_DEFAULT_PCT)
+        n_pl = st.session_state.get(kn) or (saved[1] if saved else default_plan_n(k))
+        pct = min([6.0, 6.5, 7.0, 7.5, 8.0], key=lambda v: abs(v - pct))
+        n_pl = min(max(int(n_pl), 3), 5)
+        P = tranche_plan_calc(lots, cmp_price, ic_base, pct, n_pl)
+        if not P:
+            return
+        with st.expander(f"🧮 Next tranche planner — {P['short']}", expanded=False):
+            c1, c2 = st.columns(2)
+            with c1:
+                st.segmented_control("Target allocation for this stock (% of IC)", [6.0, 6.5, 7.0, 7.5, 8.0], selection_mode="single",
+                                     default=pct, format_func=lambda v: f"{v:g}%", key=kp,
+                                     on_change=_save_tranche_plan_cb, args=(sel_type, sel_stock, k))
+            with c2:
+                st.segmented_control("Tranches planned", [3, 4, 5], selection_mode="single", default=n_pl, key=kn,
+                                     on_change=_save_tranche_plan_cb, args=(sel_type, sel_stock, k))
+            used = P['held_cost'] / P['budget'] if P['budget'] else 0
+            kpi_grid([("IC base (invested + cash)", money(ic_base, 0), None, None),
+                      (f"Budget for this stock ({pct:g}%)", money(P['budget'], 0), None, None),
+                      ("Used so far", money(P['held_cost'], 0), f"{P['held_cost'] / ic_base:.2%} of IC · {used:.0%} of budget", None),
+                      ("Remaining budget", money(max(P['room'], 0), 0), f"for T{k + 1}–T{n_pl}" if k < n_pl else None, None)], small=True)
+            st.progress(min(max(used, 0.0), 1.0), text=f"Budget used: {used:.0%}")
+            {'ok': st.success, 'wait': st.warning, 'bad': st.error, 'info': st.info}[P['level']](P['verdict'])
+            if P['checks']:
+                render_compact_table(['Eligibility check', 'Result'],
+                                     [[(a_, None), (b_, UP if ok_ else DOWN)] for a_, b_, ok_ in P['checks']], left_cols=(0, 1), auto_width=True, font_px=12)
+            # ---- the whole plan ----
+            st.markdown("**The whole plan**")
+            prow = []
+            for r_ in P['rows']:
+                if r_['held']:
+                    prow.append([(f"T{r_['no']}", None), (f"✔ held (bought {pd.Timestamp(r_['date']).strftime('%d-%b-%y')})", None), ("—", None),
+                                 (money(r_['planned'], 0), None), (f"{r_['qty']:,.0f}", None), (money(r_['amount'], 0), None),
+                                 (money(r_['pos'], 0), None), (f"{r_['pct']:.2%}", None)])
+                else:
+                    if r_['status'] == '➜ next':
+                        stt = "➜ next — eligible now" if P['eligible'] else "➜ next — not yet"
+                    else:
+                        stt = "later"
+                    bg = "#d9e8ff" if r_['status'] == '➜ next' else None
+                    cells = [(f"T{r_['no']}", None), (stt, None),
+                             (money(r_['trigger']) + (" (last + 6%)" if r_['status'] == '➜ next' else " (if the tranche before is bought at its trigger)"), None),
+                             (money(r_['planned'], 0), None), (f"{r_['qty']}", None), (money(r_['amount'], 0), None),
+                             (money(r_['pos'], 0), None), (f"{r_['pct']:.2%}", None)]
+                    prow.append([(c_[0], "#111", bg) if bg else c_ for c_ in cells])
+            render_compact_table(['Tranche', 'Status', 'Eligible when price is at least', 'Planned amount', 'Qty', 'Amount', 'Position after', '% of IC'],
+                                 prow, left_cols=(1, 2), font_px=12)
+            # ---- what-if grid ----
+            st.markdown(f"**What-if: quantity for T{k + 1} at today's price**")
+            grid = []
+            for tp in (6.0, 7.0, 8.0):
+                cells = [(f"{tp:g}%  ({money(tp / 100 * ic_base, 0)})", None)]
+                for nn in (3, 4, 5):
+                    G = tranche_plan_calc(lots, cmp_price, ic_base, tp, nn)
+                    if not G or G['complete']:
+                        txt = "all used"
+                    elif not G['price_ok']:
+                        txt = "wait"
+                    elif G['room'] <= 0:
+                        txt = "no room"
+                    else:
+                        txt = f"{G['qty']} sh"
+                    cur_ = (abs(tp - pct) < 1e-9 and nn == n_pl)
+                    cells.append((txt, "#111", "#d9e8ff") if cur_ else (txt, None))
+                grid.append(cells)
+            render_compact_table(['Target allocation', '3 tranches', '4 tranches', '5 tranches'], grid, left_cols=(0,), font_px=12)
+            # ---- stop-loss after the buy ----
+            qty = P['qty']
+            if qty > 0:
+                n = k + 1
+                q_all = P['held_qty'] + qty
+                c_all = P['held_cost'] + qty * cmp_price
+                avg = c_all / q_all
+                if n == 2:
+                    t1 = open_lots[0]
+                    sl = avg - (0.10 * t1['price'] * t1['remaining']) / q_all
+                else:
+                    sl = avg    # T3 onward: breakeven (T4+ may carry your manual stop; this is the floor)
+                st.markdown(f"**Stop-loss after this buy** ({'T2 rule: same ₹ risk as T1' if n == 2 else 'breakeven = average cost'}): "
+                            f"qty {q_all:,.0f} · average cost {money(avg)} · stop {money(sl)} "
+                            f"({(avg - sl) / avg:.2%} below average cost, {(cmp_price - sl) / cmp_price:.1%} below this tranche's price)")
+            if P['held_cost'] > P['budget'] + 1:
+                excess = P['held_cost'] - P['budget']
+                need, sold_txt, run = excess, [], 0.0
+                for l in lots:
+                    if need <= 0:
+                        break
+                    sh = min(l['remaining'], int(-(-need // l['price'])) if l['price'] > 0 else l['remaining'])
+                    if sh <= 0:
+                        continue
+                    sold_txt.append(f"{sh:,.0f} of the {pd.Timestamp(l['date']).strftime('%d-%b-%y')} lot @ {money(l['price'])}")
+                    need -= sh * l['price']
+                    run += sh * l['price']
+                st.markdown(f"**Over the {pct:g}% budget** by {money(excess, 0)} ({P['held_cost'] / ic_base:.2%} of IC vs {pct:g}%). "
+                            f"To trim under FIFO, the oldest shares go first: " + "; ".join(sold_txt) + f" (about {money(run, 0)} at cost).")
+            order = " → ".join(f"{l['remaining']:,.0f} sh @ {money(l['price'])} ({pd.Timestamp(l['date']).strftime('%d-%b-%y')})" for l in lots)
+            st.caption("FIFO sell order, oldest first: " + order + (f" → new T{k + 1} lot" if qty > 0 else "") + ". "
+                       f"Budget = target % × IC. What is left after the tranches you hold is shared among the tranches still to come in pyramid proportion "
+                       f"(1.75 : 1.50 : 1.00 : 0.75), each no bigger than the one before, whole shares only, and the last planned tranche takes what is left. "
+                       f"A tranche needs a price at least {PLANNER_MIN_STEP:.0%} above the last one. Your choices are saved for this stock "
+                       f"(first time: 7% and 3 tranches, or one more than you hold if you already hold 3 or more). "
+                       "Only the tranches you still hold count (sold ones are ignored); position size is the cost of those shares.")
+    except Exception as _exc:
+        st.caption(f"Next tranche planner not available: {_exc}")
 
 JOURNAL_COLS = ['Date', 'Long/Short', 'Type', 'Company Name', 'Position No.', 'Tranche No.', 'Entry Price',
                 'Account Balance', 'No. of Shares', 'Amount Deployed', 'IC(%)', 'Initial SL Price', 'Initial Risk',
