@@ -1976,7 +1976,7 @@ def render_overview_open(title, df, heading=True, sum_value_alloc=False, link_ty
                    ("Invested", money(r['Total_Cost']), None), ("Value", money(r['Total_Value']), None),
                    ("Unrealized", money(r['Unrealized_PL']), None), ("Realized", money(r['Realized_PL']), None),
                    ("Net gain", money(r['Total_Net_Gain']), None), ("IC(%)", f"{r['IC(%)']:.1%}", None)]
-                  + ([("Next tranche", f"➕ T{_nxt[r['Stock']]['next_no']} · {_nxt[r['Stock']]['qty']} sh", UP)] if r['Stock'] in _nxt else [])))
+                  + ([("Next tranche", f"➕ T{_nxt[r['Stock']]['next_no']} · qty {_nxt[r['Stock']]['qty']}", UP)] if r['Stock'] in _nxt else [])))
         # Return_% = Unrealized_PL / Total_Cost; it shades Unrealized_PL..Total_Net_Gain:
         # negative = light red, 0-25% = light blue, above 25% = green
         ret = (r['Unrealized_PL'] / r['Total_Cost']) if r['Total_Cost'] else 0.0
@@ -1990,7 +1990,7 @@ def render_overview_open(title, df, heading=True, sum_value_alloc=False, link_ty
             (money(r['Realized_PL']), "#111", shade), (money(r['Total_Net_Gain']), "#111", shade),
             (f"{r['IC(%)']:.1%}", None), (f"{ret:.1%}", None),
             ("—" if (tc := tranche_count(ptype or link_type or r.get('Type'), r['Stock'], r['CMP'])) is None else tc, None),
-        ] + ([(f"➕ T{_nxt[r['Stock']]['next_no']} · {_nxt[r['Stock']]['qty']} sh", UP) if r['Stock'] in _nxt else ("", None)] if _show_next else []))
+        ] + ([(f"➕ T{_nxt[r['Stock']]['next_no']} · qty {_nxt[r['Stock']]['qty']}", UP) if r['Stock'] in _nxt else ("", None)] if _show_next else []))
     tot = day_change_total(df)
     val_sum, alloc_sum, cost_sum = df['Total_Value'].sum(), df['IC(%)'].sum(), df['Total_Cost'].sum()
     unreal_sum = df['Unrealized_PL'].sum()
@@ -2019,7 +2019,7 @@ def render_overview_open(title, df, heading=True, sum_value_alloc=False, link_ty
         shrink=bool(link_type)
     )
     if _nxt:
-        st.caption("**➕ T_n · q sh** = this holding can take its next tranche now: today's price is at least 6% above the last tranche and the "
+        st.caption("**➕ T_n · qty q** = this holding can take its next tranche now: today's price is at least 6% above the last tranche and the "
                    "stock's budget (6–8% of IC, set on its stock page; first time 7% and 3 tranches) has room. q is the quantity to buy.")
 
 def render_day_change_summary(core_df, sat_df):
@@ -2736,11 +2736,11 @@ def tranche_plan_calc(lots, cmp_price, ic_base, target_pct, n_planned):
                    short=f"T{n} wait for {money(trigger)}")
     elif first_q <= 0:
         out.update(level='bad', verdict=f"⛔ T{n} — nothing to buy: one share ({money(cmp_price)}) is more than the {money(out['allowed'], 0)} this tranche may take.",
-                   short=f"T{n} 0 shares")
+                   short=f"T{n} qty 0")
     else:
         out.update(eligible=True, level='ok',
                    verdict=f"✅ T{n} is eligible — buy {first_q} shares ({money(first_q * cmp_price, 0)} at {money(cmp_price)}).",
-                   short=f"T{n} eligible · buy {first_q} sh")
+                   short=f"T{n} eligible · qty {first_q}")
     return out
 
 def _save_tranche_plan_cb(ptype, stock, k):
@@ -2822,7 +2822,7 @@ def render_next_tranche_planner(sel_type, sel_stock, lots, cmp_price, ic_base):
                     elif G['room'] <= 0:
                         txt = "no room"
                     else:
-                        txt = f"{G['qty']} sh"
+                        txt = f"qty {G['qty']}"
                     cur_ = (abs(tp - pct) < 1e-9 and nn == n_pl)
                     cells.append((txt, "#111", "#d9e8ff") if cur_ else (txt, None))
                 grid.append(cells)
