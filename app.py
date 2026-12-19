@@ -1477,6 +1477,18 @@ def render_audit(title, ptype, other_type):
         st.caption("No open positions.")
         return
     if True:   # same compact-table view on phone and computer (like Tranche Stop-Loss Risk)
+        _sort_keys = {'STOCKS': 'Stock', 'Start Date': 'Start', 'QTY': 'Qty', 'Avg Buy Price': 'Avg', 'CMP': 'CMP',
+                      'Invested Value': 'Inv', 'Current Value': 'Cur', 'HP (month)': 'HP', 'IC (%)': 'Inv',
+                      'CC (%)': 'Cur', 'ROI (%)': 'ROI'}
+        _c1, _c2 = st.columns([3, 2])
+        _sb = _c1.selectbox("Sort by", list(_sort_keys), key=f"au_sort_{ptype}")
+        _dir = _c2.segmented_control("Order", ["Low → High", "High → Low"], default="Low → High",
+                                     key=f"au_dir_{ptype}") or "Low → High"
+        _k, _rev = _sort_keys[_sb], (_dir == "High → Low")
+        _have = [r for r in own if r[_k] is not None]
+        _none = [r for r in own if r[_k] is None]      # blanks (no start date / HP) always last
+        _have.sort(key=(lambda r: str(r[_k]).upper()) if _k == 'Stock' else (lambda r: r[_k]), reverse=_rev)
+        own = _have + _none
         if not IS_MOBILE:
             stock_link_pills(ptype, [r['Stock'] for r in own], f"au_open_{ptype}")
         rows = []
