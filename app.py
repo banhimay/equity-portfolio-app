@@ -167,6 +167,12 @@ def db_init():
         cur.execute("""CREATE TABLE IF NOT EXISTS tranche_plan (
             type text NOT NULL, stock text NOT NULL, target_pct numeric(5,2) NOT NULL, n_tranches int NOT NULL,
             updated_at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY (type, stock))""")
+        cur.execute("""CREATE TABLE IF NOT EXISTS notes (
+            id serial PRIMARY KEY, note_date date NOT NULL, title text, body text NOT NULL,
+            created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now())""")
+        cur.execute("""CREATE TABLE IF NOT EXISTS watchlist_links (
+            id serial PRIMARY KEY, week_no int NOT NULL, week_date date NOT NULL, url text NOT NULL, label text,
+            created_at timestamptz NOT NULL DEFAULT now())""")
         cur.execute("""CREATE TABLE IF NOT EXISTS weekly_unrealized (
             friday date NOT NULL, type text NOT NULL, stock text NOT NULL, units numeric(14,4) NOT NULL,
             cost numeric(14,2) NOT NULL, close_price numeric(14,4) NOT NULL, unrealized numeric(14,2) NOT NULL,
@@ -1764,8 +1770,58 @@ def render_fy_reports():
                              .style.format({'Qty': '{:,.0f}', 'Buy price': '₹{:,.2f}', 'Sell price': '₹{:,.2f}', 'Profit/(loss)': '₹{:,.2f}'}),
                              use_container_width=True, hide_index=True)
 
+# ---- Notes & weekly TradingView watchlist links (Postgres) ----
+def notes_list():
+    db_init()
+    with db_connect() as conn, conn.cursor() as cur:
+        cur.execute("SELECT id, note_date, coalesce(title,''), body FROM notes ORDER BY note_date DESC, id DESC")
+        return cur.fetchall()
+
+def note_add(d, title, body):
+    db_init()
+    with db_connect() as conn, conn.cursor() as cur:
+        cur.execute("INSERT INTO notes (note_date, title, body) VALUES (%s,%s,%s)", (d, (title or "").strip() or None, body.strip()))
+
+def note_update(nid, d, title, body):
+    db_init()
+    with db_connect() as conn, conn.cursor() as cur:
+        cur.execute("UPDATE notes SET note_date=%s, title=%s, body=%s, updated_at=now() WHERE id=%s",
+                    (d, (title or "").strip() or None, body.strip(), int(nid)))
+
+def note_delete(nid):
+    db_init()
+    with db_connect() as conn, conn.cursor() as cur:
+        cur.execute("DELETE FROM notes WHERE id=%s", (int(nid),))
+
+def wl_list():
+    db_init()
+    with db_connect() as conn, conn.cursor() as cur:
+        cur.execute("SELECT id, week_no, week_date, url, coalesce(label,'') FROM watchlist_links ORDER BY week_date DESC, week_no DESC, id DESC")
+        return cur.fetchall()
+
+def wl_add(week_no, d, url, label):
+    db_init()
+    with db_connect() as conn, conn.cursor() as cur:
+        cur.execute("INSERT INTO watchlist_links (week_no, week_date, url, label) VALUES (%s,%s,%s,%s)",
+                    (int(week_no), d, url.strip(), (label or "").strip() or None))
+
+def wl_update(wid, week_no, d, url, label):
+    db_init()
+    with db_connect() as conn, conn.cursor() as cur:
+        cur.execute("UPDATE watchlist_links SET week_no=%s, week_date=%s, url=%s, label=%s WHERE id=%s",
+                    (int(week_no), d, url.strip(), (label or "").strip() or None, int(wid)))
+
+def wl_delete(wid):
+    db_init()
+    with db_connect() as conn, conn.cursor() as cur:
+        cur.execute("DELETE FROM watchlist_links WHERE id=%s", (int(wid),))
+
+def last_saturday(today):
+    """The most recent Saturday on or before today."""
+    return today - timedelta(days=(today.weekday() - 5) % 7)
+
 PAGES = ["Dashboard Overview", "Core Holdings", "Satellite Holdings",
-         "Profit/Loss", "Weekly Unrealized P/L", "Core & Satellite Audit", "FY P&L and Balance Sheet", "Individual Stock", "Trailing Stop Loss", "Tranche Stop-Loss Risk", "Trading Journal", "Trade Book & Add Trade", "Cash Flow", "Alerts"]
+         "Profit/Loss", "Weekly Unrealized P/L", "Core & Satellite Audit", "FY P&L and Balance Sheet", "Individual Stock", "Trailing Stop Loss", "Tranche Stop-Loss Risk", "Trading Journal", "Trade Book & Add Trade", "Cash Flow", "Alerts", "Notes"]
 
 def do_logout():
     st.session_state["authenticated"] = False
@@ -1775,7 +1831,7 @@ def do_refresh():
 
 NAV_LABELS = {
     "Dashboard Overview": "🏠 Overview", "Core Holdings": "🎯 Core", "Satellite Holdings": "🚀 Satellite",
-    "Profit/Loss": "📉 Profit/Loss", "Weekly Unrealized P/L": "📅 Weekly", "Core & Satellite Audit": "🧾 Audit", "FY P&L and Balance Sheet": "🏦 FY Reports", "Individual Stock": "🔍 Stock", "Trailing Stop Loss": "🛡️ Trailing SL", "Tranche Stop-Loss Risk": "📐 Tranche SL Risk", "Trading Journal": "📓 Journal", "Trade Book & Add Trade": "📒 Trades", "Cash Flow": "💰 Cash Flow", "Alerts": "🔔 Alerts",
+    "Profit/Loss": "📉 Profit/Loss", "Weekly Unrealized P/L": "📅 Weekly", "Core & Satellite Audit": "🧾 Audit", "FY P&L and Balance Sheet": "🏦 FY Reports", "Individual Stock": "🔍 Stock", "Trailing Stop Loss": "🛡️ Trailing SL", "Tranche Stop-Loss Risk": "📐 Tranche SL Risk", "Trading Journal": "📓 Journal", "Trade Book & Add Trade": "📒 Trades", "Cash Flow": "💰 Cash Flow", "Alerts": "🔔 Alerts", "Notes": "📝 Notes",
 }
 
 def _nav_changed():
@@ -4442,3 +4498,104 @@ elif page == "Alerts":
                            "Levels are swing highs/lows of closing prices (wicks ignored) within a few % of each other, on completed candles: "
                            "monthly for Core, weekly for Satellite. The 21 EMA and 1-year highest/lowest close are added as reference levels. "
                            "A guide to where price has turned before, not a forecast.")
+
+elif page == "Notes":
+    st.subheader("📝 Notes & Weekly Watchlist")
+    if not DATABASE_URL:
+        st.info("Notes need the database connection, which is not set up here.")
+    else:
+        _today = ist_now().date()
+        _fd = lambda d: d.strftime("%a %d-%b-%Y")
+        _msg = st.session_state.pop("notes_msg", None)
+        if _msg:
+            st.success(_msg)
+        tab_notes, tab_wl = st.tabs(["📝 Notes", "📈 Weekly Watchlist"])
+
+        # ---------------- Notes ----------------
+        with tab_notes:
+            with st.form("note_add_form", clear_on_submit=True):
+                _c1, _c2 = st.columns([1, 2])
+                _nd = _c1.date_input("Date", value=_today, key="note_new_date", format="DD/MM/YYYY")
+                _nt = _c2.text_input("Title (optional)", key="note_new_title")
+                _nb = st.text_area("Note", height=140, key="note_new_body", placeholder="Write your note here")
+                if st.form_submit_button("💾 Save note", use_container_width=True):
+                    if not _nb.strip():
+                        st.warning("Write something in the note first.")
+                    else:
+                        note_add(_nd, _nt, _nb)
+                        st.session_state["notes_msg"] = "Note saved."
+                        st.rerun()
+            _all = notes_list()
+            _q = st.text_input("🔎 Search notes", key="note_search", placeholder="word in title or note").strip().lower()
+            _rows = [r for r in _all if not _q or _q in (r[2] + " " + r[3]).lower()]
+            st.caption(f"{len(_rows)} of {len(_all)} notes · newest first")
+            for nid, nd, nt, nb in _rows:
+                _head = f"{_fd(nd)}  ·  {nt}" if nt else f"{_fd(nd)}  ·  {nb.strip().splitlines()[0][:50]}"
+                with st.expander(_head, expanded=False):
+                    st.markdown(nb.replace("\n", "  \n"))
+                    st.divider()
+                    _e1, _e2 = st.columns([1, 2])
+                    _ed = _e1.date_input("Date", value=nd, key=f"note_ed_d_{nid}", format="DD/MM/YYYY")
+                    _et = _e2.text_input("Title", value=nt, key=f"note_ed_t_{nid}")
+                    _eb = st.text_area("Note", value=nb, height=140, key=f"note_ed_b_{nid}")
+                    _b1, _b2 = st.columns(2)
+                    if _b1.button("💾 Update", key=f"note_upd_{nid}", use_container_width=True):
+                        if _eb.strip():
+                            note_update(nid, _ed, _et, _eb)
+                            st.session_state["notes_msg"] = "Note updated."
+                            st.rerun()
+                        else:
+                            st.warning("A note cannot be empty.")
+                    _sure = _b2.checkbox("Yes, delete", key=f"note_sure_{nid}")
+                    if _b2.button("🗑️ Delete", key=f"note_del_{nid}", disabled=not _sure, use_container_width=True):
+                        note_delete(nid)
+                        st.session_state["notes_msg"] = "Note deleted."
+                        st.rerun()
+
+        # ---------------- Weekly TradingView watchlist links ----------------
+        with tab_wl:
+            _links = wl_list()
+            if _links:
+                _lid, _lw, _ld, _lu, _ll = _links[0]
+                st.markdown(f"**Latest: Week {_lw}** · {_fd(_ld)}" + (f" · {_ll}" if _ll else ""))
+                st.link_button(f"📈 Open Week {_lw} watchlist", _lu, use_container_width=True)
+            else:
+                st.caption("No watchlist link saved yet. Add Week 1 below.")
+            _next_wk = (max(r[1] for r in _links) + 1) if _links else 1
+            with st.form("wl_add_form", clear_on_submit=True):
+                st.markdown("**Add this week's TradingView watchlist link**")
+                _w1, _w2 = st.columns(2)
+                _wn = _w1.number_input("Week no.", min_value=1, value=int(_next_wk), step=1, key=f"wl_new_wk_{_next_wk}")
+                _wd = _w2.date_input("Saturday date", value=last_saturday(_today), key="wl_new_date", format="DD/MM/YYYY")
+                _wu = st.text_input("TradingView link", key="wl_new_url", placeholder="https://www.tradingview.com/watchlists/...")
+                _wl = st.text_input("Label / remark (optional)", key="wl_new_label")
+                if st.form_submit_button("💾 Save link", use_container_width=True):
+                    if not _wu.strip().lower().startswith(("http://", "https://")):
+                        st.warning("Paste the full link, starting with https://")
+                    else:
+                        wl_add(_wn, _wd, _wu, _wl)
+                        st.session_state["notes_msg"] = f"Week {int(_wn)} link saved."
+                        st.rerun()
+            if _links:
+                st.markdown("#### All weeks")
+                for wid, wk, wd, wu, wlab in _links:
+                    with st.expander(f"Week {wk}  ·  {_fd(wd)}" + (f"  ·  {wlab}" if wlab else ""), expanded=False):
+                        st.link_button("📈 Open on TradingView", wu)
+                        _k1, _k2 = st.columns(2)
+                        _xn = _k1.number_input("Week no.", min_value=1, value=int(wk), step=1, key=f"wl_ed_n_{wid}")
+                        _xd = _k2.date_input("Saturday date", value=wd, key=f"wl_ed_d_{wid}", format="DD/MM/YYYY")
+                        _xu = st.text_input("Link", value=wu, key=f"wl_ed_u_{wid}")
+                        _xl = st.text_input("Label / remark", value=wlab, key=f"wl_ed_l_{wid}")
+                        _m1, _m2 = st.columns(2)
+                        if _m1.button("💾 Update", key=f"wl_upd_{wid}", use_container_width=True):
+                            if _xu.strip().lower().startswith(("http://", "https://")):
+                                wl_update(wid, _xn, _xd, _xu, _xl)
+                                st.session_state["notes_msg"] = "Link updated."
+                                st.rerun()
+                            else:
+                                st.warning("The link must start with https://")
+                        _ws = _m2.checkbox("Yes, delete", key=f"wl_sure_{wid}")
+                        if _m2.button("🗑️ Delete", key=f"wl_del_{wid}", disabled=not _ws, use_container_width=True):
+                            wl_delete(wid)
+                            st.session_state["notes_msg"] = "Link deleted."
+                            st.rerun()
